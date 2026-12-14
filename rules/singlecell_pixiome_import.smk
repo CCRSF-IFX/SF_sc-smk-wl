@@ -70,84 +70,37 @@ def get_pixelator_technology(wildcards=None):
     return technology
 
 
-# matched_fastq_root and write_fastq_manifest are handled by singlecell_import.smk
-# def matched_fastq_root(source_path):
-#     source_path = os.path.abspath(source_path)
-#     for index, fq_path in enumerate(fastqpath):
-#         root = os.path.abspath(fq_path)
-#         try:
-#             if os.path.commonpath([source_path, root]) == root:
-#                 return index, root
-#         except ValueError:
-#             continue
-#     return 0, os.path.dirname(source_path)
-
-
-# def write_fastq_manifest(manifest_path, samplesheet):
-#     columns = [
-#         "sample",
-#         "read",
-#         "lane",
-#         "sample_number",
-#         "run_name",
-#         "run_label",
-#         "fastq_root_index",
-#         "fastq_root",
-#         "source_layout",
-#         "source_sample_folder",
-#         "source_path",
-#         "staged_path",
-#     ]
-#     rows = []
-#     seen = set()
-#     for row in read_pixelator_samplesheet_rows(samplesheet):
-#         sample = row["sample"].strip()
-#         for read, column in [("R1", "fastq_1"), ("R2", "fastq_2")]:
-#             source_path = os.path.abspath(row[column].strip())
-#             if source_path in seen:
-#                 continue
-#             seen.add(source_path)
-#             index, root = matched_fastq_root(source_path)
-#             run_name = run_name_for_fastq_path(index, root)
-#             rows.append({
-#                 "sample": sample,
-#                 "read": read,
-#                 "lane": "",
-#                 "sample_number": "",
-#                 "run_name": run_name,
-#                 "run_label": run_name,
-#                 "fastq_root_index": index + 1,
-#                 "fastq_root": root,
-#                 "source_layout": "pixelator_samplesheet",
-#                 "source_sample_folder": "",
-#                 "source_path": source_path,
-#                 "staged_path": source_path,
-#             })
-#     os.makedirs(os.path.dirname(manifest_path), exist_ok=True)
-#     with open(manifest_path, "w") as manifest:
-#         manifest.write("\t".join(columns) + "\n")
-#         for row in sorted(rows, key=lambda item: (item["sample"], item["source_path"])):
-#             manifest.write("\t".join(str(row[column]) for column in columns) + "\n")
-
-
-if not hasattr(config, "samples"):
+if pooled_pixelator or not hasattr(config, "samples"):
     if getattr(config, "libraries", ""):
         samples = read_pixelator_library_samples()
     else:
         samples = sorted({row["sample"].strip() for row in read_pixelator_samplesheet_rows()})
 
 
-# rule fastq_manifest:
-#     input:
-#         "samplesheet.pixiome.csv"
-#     output:
-#         FASTQ_MANIFEST_PATH
-#     run:
-#         write_fastq_manifest(output[0], input[0])
+if pooled_pixelator:
+    from workflow.scripts.pixiome.generate_samplesheet import all_fastqs, physical_fastq_source
+
+    def pooled_manifest_sources(samplesheet):
+        for row in read_pixelator_samplesheet_rows(samplesheet):
+            for read, column in (("R1", "fastq_1"), ("R2", "fastq_2")):
+                path = row[column]
+                index, library, folder = physical_fastq_source(path, fastqpath)
+                yield index, library, folder, path, read
+
+    rule fastq_manifest:
+        input:
+            "samplesheet.pixiome.csv"
+        output:
+            FASTQ_MANIFEST_PATH
+        run:
+            write_fastq_manifest(output[0], pooled_manifest_sources(input[0]), staged=False)
 
 
 def get_pixelator_pipeline_dir(wildcards=None):
-    pipeline_dir = getattr(config, "nf_pixelator_path", getattr(program, "nf_pixelator_path", None))
+    default_path = getattr(program, "nf_pixelator_path", None)
+    if pooled_pixelator:
+        default_path = getattr(program, "nf_pixelator_v2_path", default_path)
+    pipeline_dir = getattr(config, "nf_pixelator_path", default_path)
     if pipeline_dir:
         return os.path.abspath(str(pipeline_dir))
     return None
@@ -216,13 +169,15 @@ def read_pixelator_params_extra(extra_files):
 
 rule pixelator_generated_samplesheet:
     input:
-        lambda wildcards: config.libraries
+        libraries=lambda wildcards: config.libraries,
+        reads=lambda wildcards: sorted(all_fastqs(fastqpath)) if pooled_pixelator else []
     output:
         "pixelator_samplesheet.csv"
     params:
-        fastqs=",".join(os.path.abspath(path) for path in fastqpath)
+        fastqs=",".join(os.path.abspath(path) for path in fastqpath),
+        technology=get_pixelator_technology
     shell:
-        "python workflow/scripts/pixiome/generate_samplesheet.py --libraries {input} --fastq-paths {params.fastqs} --output {output}"
+        "python workflow/scripts/pixiome/generate_samplesheet.py --libraries {input.libraries:q} --fastq-paths {params.fastqs:q} --output {output:q}"
 
 
 rule pixelator_samplesheet:
@@ -234,33 +189,40 @@ rule pixelator_samplesheet:
         "python workflow/scripts/pixiome/prepare_samplesheet.py --input {input} --output {output}"
 
 
+pixelator_container = getattr(program, "pixelator_container", None)
+if pooled_pixelator:
+    pixelator_container = getattr(program, "pixelator_v2_container", pixelator_container)
+
+
 rule pixelator_params:
     input:
         samplesheet=rules.pixelator_samplesheet.output,
         extra_params=get_pixelator_params_extra_file
     output:
         "params.pixiome.yaml"
+    params:
+        technology=get_pixelator_technology,
+        container=pixelator_container
     run:
-        container = getattr(program, "pixelator_container", None)
-        technology = get_pixelator_technology()
         pixelator_params = {
             "input": os.path.abspath(str(input.samplesheet)),
             "outdir": analysis,
-            "technology": technology,
+            "technology": params.technology,
         }
-        if container:
-            pixelator_params["pixelator_container"] = container
+        if params.container:
+            pixelator_params["pixelator_container"] = params.container
         pixelator_params.update(read_pixelator_params_extra(input.extra_params))
         with open(output[0], "w") as handle:
             yaml.safe_dump(pixelator_params, handle, sort_keys=False)
 
 
 rule pixelator_nextflow_config:
+    input:
+        getattr(config, "nf_pixelator_config", "workflow/config/nf_pixelator.config")
     output:
         "nextflow.pixiome.config"
     run:
-        source_config = getattr(config, "nf_pixelator_config", "workflow/config/nf_pixelator.config")
-        copyfile(source_config, output[0])
+        copyfile(input[0], output[0])
 
 
 rule count:

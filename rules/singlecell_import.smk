@@ -217,41 +217,41 @@ def run_label_for_fastq_path(index, fq_path):
     run_name = run_name_for_fastq_path(index, fq_path)
     return run_name or f"fastq_root_{index + 1}"
 
-def build_fastq_manifest_rows(manifest_samples=None):
+def manifest_fastq_sources(manifest_samples):
+    for sample in manifest_samples:
+        for index, root in enumerate(fastqpath):
+            folder = detect_sample_folder(root, sample)
+            for path in fastq_files_for_sample(root, sample, folder):
+                yield index, sample, folder, path, None
+
+
+def write_fastq_manifest(manifest_path, sources, staged=True):
     rows = []
     seen = set()
-    if manifest_samples is None:
-        manifest_samples = samples
-    for sample in manifest_samples:
-        for index, fq_path in enumerate(fastqpath):
-            run_name = run_name_for_fastq_path(index, fq_path)
-            run_label = run_label_for_fastq_path(index, fq_path)
-            detected_sample_folder = detect_sample_folder(fq_path, sample)
-            source_layout = "sample_folder" if detected_sample_folder else "loose"
-            for fastq_file in fastq_files_for_sample(fq_path, sample, detected_sample_folder):
-                source_path = os.path.abspath(fastq_file)
-                if source_path in seen:
-                    continue
-                seen.add(source_path)
-                parsed = parse_fastq_filename(fastq_file, fallback_sample=sample)
-                staged_name = f"{run_label}_{os.path.basename(fastq_file)}" if run_label else os.path.basename(fastq_file)
-                rows.append({
-                    "sample": sample,
-                    "read": parsed["read"],
-                    "lane": parsed["lane"],
-                    "sample_number": parsed["sample_number"],
-                    "run_name": run_name,
-                    "run_label": run_label,
-                    "fastq_root_index": index + 1,
-                    "fastq_root": os.path.abspath(fq_path),
-                    "source_layout": source_layout,
-                    "source_sample_folder": detected_sample_folder or "",
-                    "source_path": source_path,
-                    "staged_path": os.path.abspath(os.path.join(analysis, "fastq", sample, staged_name)),
-                })
-    return sorted(rows, key=lambda row: (row["sample"], row["run_name"], row["source_path"]))
-
-def write_fastq_manifest(manifest_path, manifest_samples=None):
+    for index, sample, folder, path, read in sources:
+        source_path = os.path.abspath(path)
+        if source_path in seen:
+            continue
+        seen.add(source_path)
+        parsed = parse_fastq_filename(path, fallback_sample=sample)
+        root = fastqpath[index]
+        run_label = run_label_for_fastq_path(index, root)
+        staged_name = f"{run_label}_{os.path.basename(path)}" if run_label else os.path.basename(path)
+        rows.append({
+            "sample": sample,
+            "read": read or parsed["read"],
+            "lane": parsed["lane"],
+            "sample_number": parsed["sample_number"],
+            "run_name": run_name_for_fastq_path(index, root),
+            "run_label": run_label,
+            "fastq_root_index": index + 1,
+            "fastq_root": os.path.abspath(root),
+            "source_layout": "sample_folder" if folder else "loose",
+            "source_sample_folder": folder or "",
+            "source_path": source_path,
+            "staged_path": os.path.abspath(os.path.join(analysis, "fastq", sample, staged_name)) if staged else source_path,
+        })
+    rows.sort(key=lambda row: (row["sample"], row["run_name"], row["source_path"]))
     columns = [
         "sample",
         "read",
@@ -269,7 +269,7 @@ def write_fastq_manifest(manifest_path, manifest_samples=None):
     os.makedirs(os.path.dirname(manifest_path), exist_ok=True)
     with open(manifest_path, "w") as manifest:
         manifest.write("\t".join(columns) + "\n")
-        for row in build_fastq_manifest_rows(manifest_samples):
+        for row in rows:
             manifest.write("\t".join(str(row[column]) for column in columns) + "\n")
 
 #Get sample names
@@ -434,14 +434,16 @@ def prep_fastq_folder_ln(sample, get_dict_only=False):
 
     return path_fq_new
 
-for sample in samples:
-    prep_fastq_folder_ln(sample, get_dict_only=True)  # Prepare the fastq folder for each sample
+pooled_pixelator = config.pipeline == "pixiome" and getattr(config, "pixelator_technology", "") == "proxiome-v2"
+if not pooled_pixelator:
+    for sample in samples:
+        prep_fastq_folder_ln(sample, get_dict_only=True)
 
-rule fastq_manifest:
-    output:
-        FASTQ_MANIFEST_PATH
-    run:
-        write_fastq_manifest(output[0], globals().get("fastq_samples", samples))
+    rule fastq_manifest:
+        output:
+            FASTQ_MANIFEST_PATH
+        run:
+            write_fastq_manifest(output[0], manifest_fastq_sources(globals().get("fastq_samples", samples)))
 
 #Setting aggregate flag, this gets turned off for certain pipelines
 aggregate = True
@@ -450,6 +452,7 @@ aggregate = True
 flowcell = run_names[-1][-9:]
 flowcells = dict()
 for run_name in run_names:
+    flowcellRunParameters = "Unknown"
     try:
         (RTAVersion, flowcellRunParameters, workFlowType, flowcellMode, chemistry, chemistryVersion, xmlRunParametersPath, xmlRunInfoPath) = runParametersXmlPath(run_name)
     except IOError as error:

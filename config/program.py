@@ -36,6 +36,8 @@ nf_pixelator_path = "/mnt/ccrsf-ifx/Software/tools/nf-pixelator/v4.1.2/"
 # https://quay.io/repository/pixelgen-technologies/pixelator?tab=tags
 # https://github.com/PixelgenTechnologies/pixelator/releases
 pixelator_container = "quay.io/pixelgen-technologies/pixelator:0.29.0"
+nf_pixelator_v2_path = "/mnt/ccrsf-ifx/Software/tools/nf-pixelator/v5.0.2/"
+pixelator_v2_container = "quay.io/pixelgen-technologies/pixelator:0.30.0"
 
 ## 1.8.2; 1.6.4
 parsebio_split_pipe = "module purge; module load miniconda; conda activate /mnt/ccrsf-ifx/Software/tools/Parse_Pipeline/condaenv_spipe_v1.6.1/; split-pipe "

@@ -1,0 +1,29 @@
+"""SF_scMaestro workflow for Takara TrekkerU_CX primary analysis."""
+
+import os
+import sys
+from pathlib import Path
+
+
+sys.path.insert(0, os.path.abspath("workflow/scripts/trekker"))
+sys.path.insert(0, str(Path().absolute()))
+
+include: "rules/singlecell_import.smk"
+include: "rules/singlecell_trekker_import.smk"
+include: "rules/singlecell_rules_common.smk"
+
+
+rule all:
+    input:
+        reports,
+        metrics,
+        completion_files,
+        cellranger_web_summaries,
+        final_metric_summary,
+        final_cellranger_summaries,
+        final_trekker_summaries,
+        "QC/" + project_name + "_multiqc.html",
+        wreport_result,
+        xreport_result,
+        "copy.complete",
+        rule_all_append,

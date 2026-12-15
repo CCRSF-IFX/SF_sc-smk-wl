@@ -443,7 +443,12 @@ if not pooled_pixelator:
         output:
             FASTQ_MANIFEST_PATH
         run:
-            write_fastq_manifest(output[0], manifest_fastq_sources(globals().get("fastq_samples", samples)))
+            if config.pipeline in ("fb", "multiome"):
+                # These workflows replace samples with analysis names after FASTQ discovery.
+                manifest_samples = record_fastqpath.keys()
+            else:
+                manifest_samples = globals().get("fastq_samples", samples)
+            write_fastq_manifest(output[0], manifest_fastq_sources(manifest_samples))
 
 #Setting aggregate flag, this gets turned off for certain pipelines
 aggregate = True

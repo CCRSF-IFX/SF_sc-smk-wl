@@ -82,6 +82,8 @@ def pooled_fastq_pairs(libraries, fastq_set, roots):
         hash_index = csv_value(row, "hash_index")
         if not pool or not re.fullmatch(r"[0-9]+", hash_index) or int(hash_index) < 1:
             sys.exit(f"proxiome-v2 sample '{sample}' requires a pool and a positive integer hash_index.")
+        if pool == sample:
+            sys.exit(f"Pool and biological sample IDs must differ: {sample}")
         key = (pool, int(hash_index))
         if key in pool_hashes or sample in samples:
             sys.exit(f"Duplicate sample or pool/hash assignment in libraries.csv: {sample}, {pool}, {hash_index}")
@@ -135,6 +137,8 @@ def write_pixelator_samplesheet_from_libraries(libraries_csv, fastq_paths, outpu
             sys.exit("Pixelator requires one design per run.")
         pool_pairs = pooled_fastq_pairs(libraries, fastq_set, fastq_paths)
     else:
+        if any(csv_value(row, "pool", "hash_index") for row in libraries):
+            sys.exit("Pixelator pool and hash_index require design proxiome-v2.")
         all_pairs = list(paired_fastqs(fastq_set))
     for row in libraries:
         sample = csv_value(row, "sample", "Name")

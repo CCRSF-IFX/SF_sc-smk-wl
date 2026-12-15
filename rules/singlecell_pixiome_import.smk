@@ -96,25 +96,47 @@ if pooled_pixelator:
             write_fastq_manifest(output[0], pooled_manifest_sources(input[0]), staged=False)
 
 
-def get_pixelator_pipeline_dir(wildcards=None):
-    default_path = getattr(program, "nf_pixelator_path", None)
+def resolve_pixelator_release():
+    from workflow.config.program import nf_pixelator_releases
+
+    releases = getattr(program, "nf_pixelator_releases", nf_pixelator_releases)
+    path = getattr(program, "nf_pixelator_path", None)
+    image = getattr(program, "pixelator_container", None)
     if pooled_pixelator:
-        default_path = getattr(program, "nf_pixelator_v2_path", default_path)
-    pipeline_dir = getattr(config, "nf_pixelator_path", default_path)
-    if pipeline_dir:
-        return os.path.abspath(str(pipeline_dir))
-    return None
+        path = getattr(program, "nf_pixelator_v2_path", path)
+        image = getattr(program, "pixelator_v2_container", image)
+    requested = getattr(config, "nf_pixelator_version", None)
+    if requested:
+        if requested not in releases:
+            raise ValueError(f"Unknown nf_pixelator_version {requested!r}. Choose from {', '.join(releases)}.")
+        path, image = releases[requested]
 
-current_cellranger = get_pixelator_pipeline_dir()
+    override_path = getattr(config, "nf_pixelator_path", None)
+    path = override_path or path
+    if not path:
+        raise ValueError("Set nf_pixelator_path or select an nf_pixelator_version.")
+    path = Path(path).absolute()
+    manifest = path / "nextflow.config"
+    match = None
+    if manifest.is_file():
+        match = re.search(r"""^\s*version\s*=\s*['"](\d+\.\d+\.\d+)['"]""", manifest.read_text(), re.MULTILINE)
+    if not match:
+        match = re.fullmatch(r"v?(\d+\.\d+\.\d+)", path.name)
+    version = match.group(1) if match else getattr(program, "nf_pixelator_version", None)
+    if not version:
+        raise ValueError(f"Cannot identify the nf-core/pixelator release in {path}. Use a versioned checkout.")
+    if requested and version != requested:
+        raise ValueError(f"Requested nf-core/pixelator {requested}, but {path} identifies as {version}.")
+    if pooled_pixelator and version == "4.1.2":
+        raise ValueError("Pooled proxiome-v2 requires nf-core/pixelator 5.0.2 or 7.0.0.")
+    if version in releases and (override_path or version == "7.0.0"):
+        image = releases[version][1]
+    return str(path), version, image
 
 
-def get_pixelator_pipeline_version(wildcards=None):
-    pipeline_dir = get_pixelator_pipeline_dir(wildcards)
-    if pipeline_dir:
-        match = re.search(r"v\d+\.\d+\.\d+", Path(pipeline_dir).name)
-        if match:
-            return match.group(0)
-    return getattr(program, "nf_pixelator_version", None)
+pixelator_path, pixelator_release, pixelator_container = resolve_pixelator_release()
+current_cellranger = f"nf-core/pixelator/{pixelator_release}"
+pixelator_pxl_stage = "analysis" if packaging.version.parse(pixelator_release).major >= 7 else "layout"
 
 
 def get_pixelator_nextflow(wildcards=None):
@@ -189,11 +211,6 @@ rule pixelator_samplesheet:
         "python workflow/scripts/pixiome/prepare_samplesheet.py --input {input} --output {output}"
 
 
-pixelator_container = getattr(program, "pixelator_container", None)
-if pooled_pixelator:
-    pixelator_container = getattr(program, "pixelator_v2_container", pixelator_container)
-
-
 rule pixelator_params:
     input:
         samplesheet=rules.pixelator_samplesheet.output,
@@ -232,13 +249,13 @@ rule count:
         nf_config=rules.pixelator_nextflow_config.output,
     output:
         summary="pixelator/experiment-summary.html",
-        layout=expand("pixelator/{sample}.layout.pxl", sample=samples),
+        pxl=expand("pixelator/{sample}.{stage}.pxl", sample=samples, stage=pixelator_pxl_stage),
         reports=expand("pixelator/analysis/{sample}.report.json", sample=samples),
     log:
         err="run_pixelator.err",
         log="run_pixelator.log",
     params:
-        pipeline_dir=get_pixelator_pipeline_dir,
+        pipeline_dir=pixelator_path,
         nextflow=get_pixelator_nextflow,
         workdir=os.path.join(analysis, "work", "pixiome"),
     shell:

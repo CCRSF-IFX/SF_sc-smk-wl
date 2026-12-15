@@ -96,7 +96,8 @@ cd {one_up}; perl {active_script_folder}/run_GenerateAllReports.pl -flowcell {fl
     rule wreport:
         input: 
             metadata = report_result, 
-            excel = "finalreport/metric_summary.xlsx"
+            excel = "finalreport/metric_summary.xlsx",
+            pixiome_summary = ["finalreport/summaries/experiment-summary.html"] if config.pipeline == "pixiome" else []
         output: 
             wreport_result
         params: 

@@ -17,9 +17,7 @@ if external:
 
 rule all:
     input:
-        "pixelator/experiment-summary.html",
-        expand("pixelator/{sample}.layout.pxl", sample=samples),
-        expand("pixelator/analysis/{sample}.report.json", sample=samples),
+        rules.count.output,
         FASTQ_MANIFEST_PATH,
         "finalreport/metric_summary.xlsx",
         "finalreport/summaries/experiment-summary.html",

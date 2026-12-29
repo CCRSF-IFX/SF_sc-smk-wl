@@ -288,8 +288,6 @@ if hasattr(config, "samples"):
 else:
     samples = discover_fastq_samples(fastqpath)
 
-from subprocess import Popen, PIPE
-
 #For deliverFastq
 def flowcellPath(wildcards):
     return flowcells[wildcards.flowcell]
@@ -318,35 +316,9 @@ def getFirstFastqFile(wildcards):
             first_fastq_files[read] = read_fastq_files[0]
     return first_fastq_files
 
-def filterFastq4pipseeker(wildcards):
-    """
-    Prepare the folders for pipseeker 
-    """
-    path_fq_new = "fastq/Sample_%s/" % wildcards.sample
-    process = Popen("mkdir -p %s" % (path_fq_new), shell=True, stdout=PIPE, stderr=PIPE)
-    process.wait()
-    cnt_fq_file = 0
-    for index, fq_path in enumerate(fastqpath):
-        path_sample = os.path.join(fq_path, "Sample_%s" % wildcards.sample) 
-        run_label = run_label_for_fastq_path(index, fq_path)
-        for fastq_file in glob.glob(os.path.join(path_sample,  "*fastq.gz")):
-            cnt_fq_file = cnt_fq_file + 1 
-            basename_fastq = os.path.basename(fastq_file)
-            basename_fastq_new = "%s_%s" % (run_label, basename_fastq) 
-            symlink_path = os.path.join(path_fq_new, basename_fastq_new)
-            if os.path.islink(symlink_path):
-                os.unlink(symlink_path)  # Unlink the existing symbolic link
-            cmd = "ln -s %s %s" % (fastq_file, symlink_path) 
-            process = Popen(cmd, shell=True, stdout=PIPE, stderr=PIPE)
-            process.wait()
-    if cnt_fq_file == 0: 
-        sys.stderr.write("\nNo fastq detected. Please check it out! \n\n")
-        sys.exit()
-    return(path_fq_new)
-
 def filterFastq4nopipe(wildcards):
     """
-    Prepare the folders for pipseeker or nopipe.
+    Prepare the folders for CurioSeeker or nopipe.
     Automatically detects whether "Sample_" prefix is used in folder structure.
     """
     has_fastqs = sample_has_fastqs(wildcards.sample)

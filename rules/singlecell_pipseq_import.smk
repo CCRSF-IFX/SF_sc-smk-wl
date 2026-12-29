@@ -39,13 +39,15 @@ def count_expect_force():
 params_cell_number = count_expect_force()
 
 current_cellranger = program.pipseeker
+include: "prep_fastq_folder_ln.smk"
  
 rule count:
+    input: rules.prep_fastq_folder_ln.output
     output: "{sample}/barcodes/barcode_whitelist.txt"
     log: err = "run_{sample}_fluent_pipseq_count.err", log ="run_{sample}_fluent_pipseq_count.log",
     params: 
         prefix = "{sample}", 
-        prefix2 = filterFastq4pipseeker, 
+        prefix2 = lambda wildcards: record_fastqpath[wildcards.sample],
         cells_flag = lambda wildcards: params_cell_number[wildcards.sample],
     container:
         program.pipseeker
@@ -63,7 +65,6 @@ rule aggregateCSV:
 include: "prep_fastq.smk"
 include: "fastqscreen.smk"
 include: "kraken.smk"
-include: "prep_fastq_folder_ln.smk"
 include: "fastqc4QC.smk"
 include: "multiqc.smk"
 

@@ -38,7 +38,7 @@ touch {output.csv_list}
 
 
 """
-`filterFastq4pipseeker` is used here to return the path to sample folder
+`filterFastq4nopipe` is used here to return the path to sample folder
 with the symbolic links to the fastq files. 
 First concatenate the R1 and R2 files, seperately, and then run curioseeker
 """

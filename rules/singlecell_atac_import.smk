@@ -16,8 +16,10 @@ def get_chemistry_param(wildcards):
         return('') 
 
 current_cellranger = program.cellranger_atac
+include: "prep_fastq_folder_ln.smk"
 
 rule atac_count:
+    input: rules.prep_fastq_folder_ln.output
     output: 
         "{sample}/outs/web_summary.html", 
         "{sample}/outs/filtered_peak_bc_matrix.h5", 
@@ -27,7 +29,7 @@ rule atac_count:
         log ="run_{sample}_10x_cellranger_atac.log"
     params: 
         prefix = "{sample}", 
-        prefix2 = filterFastq, 
+        prefix2 = lambda wildcards: record_fastqpath[wildcards.sample],
         cells_flag = count_force_numbers,
         chem = get_chemistry_param
     container: 

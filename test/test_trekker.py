@@ -1,5 +1,6 @@
 import csv
 import gzip
+import shutil
 import sys
 import tempfile
 import unittest
@@ -194,6 +195,120 @@ class TrekkerInputTests(unittest.TestCase):
         self.assertEqual(len(record["trekker_r2_fastqs"]), 2)
         self.assertEqual(len(record["source_fastqs_by_sample"]["gex"]), 5)
         self.assertEqual(len(record["source_fastqs_by_sample"]["spatial"]), 4)
+
+    def test_libraries_csv_matches_bcl2fastq_flowcell_without_position(self):
+        for run, flowcell in (
+            ("220824_A01806_0074_AHF2GLDMXY", "HF2GLDMXY"),
+            ("20260928_LH00584_0508_B23M5MNLT3", "23M5MNLT3"),
+            ("260401_A01806_0001_AAAH3NJ5M5", "AAH3NJ5M5"),
+        ):
+            with self.subTest(run=run):
+                project = self.root / run / "Unaligned" / "Project"
+                shutil.copytree(self.fastq_root, project)
+                rows = self.library_rows()
+                for row in rows:
+                    row["Flowcell"] = flowcell
+                record = self.load_library_records(rows, [project])["sample_1"]
+                self.assertEqual(record["cellranger_fastq_dirs"], [str(project / "gex")])
+                self.assertEqual(
+                    record["trekker_r1_fastqs"],
+                    [str(project / "trekker" / "spatial_S2_L001_R1_001.fastq.gz")],
+                )
+
+    def test_run_named_project_cannot_override_bcl2fastq_run(self):
+        run = self.root / "20261223_LH00236_0567_A23L5K2LT3"
+        for demux in ("Unaligned", "Unaligned_some_other_strings"):
+            with self.subTest(demux=demux):
+                project = run / demux / "20261224_LH00236_0568_BOTHER1234"
+                shutil.copytree(self.fastq_root, project)
+                rows = self.library_rows()
+                for row in rows:
+                    row["Flowcell"] = "23L5K2LT3"
+                record = self.load_library_records(rows, [project])["sample_1"]
+                self.assertEqual(record["cellranger_fastq_dirs"], [str(project / "gex")])
+                for invalid in ("OTHER1234", "BOTHER1234", "A23L5K2LT3"):
+                    rows[0]["Flowcell"] = invalid
+                    with self.assertRaisesRegex(TrekkerConfigError, "matched 0"):
+                        self.load_library_records(rows, [project])
+
+    def test_run_named_project_cannot_supply_a_missing_run_id(self):
+        project = self.root / "unknown" / "Unaligned_rerun" / "220824_A01806_0074_AFLOWCELL01"
+        shutil.copytree(self.fastq_root, project)
+        with self.assertRaisesRegex(TrekkerConfigError, "matched 0"):
+            self.load_library_records(unaligned=[project])
+
+    def test_run_named_mkfastq_job_cannot_override_run(self):
+        run = self.root / "221102_VH00271_218_AAC3K5WM5"
+        job = run / "220824_A01806_0074_AFLOWCELL01"
+        root = job / "outs" / "fastq_path" / "AAC3K5WM5"
+        shutil.copytree(self.fastq_root, root)
+        with self.assertRaisesRegex(TrekkerConfigError, "matched 0"):
+            self.load_library_records(unaligned=[root])
+        rows = self.library_rows()
+        for row in rows:
+            row["Flowcell"] = "AAC3K5WM5"
+        self.load_library_records(rows, [root])
+
+    def test_libraries_csv_rejects_position_prefixed_ids(self):
+        for run, project_name, prefixed_id in (
+            ("220824_A01806_0074_AHF2GLDMXY", "Project", "AHF2GLDMXY"),
+            ("20260928_LH00584_0508_B23M5MNLT3", "Project", "B23M5MNLT3"),
+            ("260401_A01806_0001_AAAH3NJ5M5", "AAAH3NJ5M5", "AAAH3NJ5M5"),
+        ):
+            with self.subTest(run=run):
+                project = self.root / run / "Unaligned" / project_name
+                shutil.copytree(self.fastq_root, project)
+                rows = self.library_rows()
+                for row in rows:
+                    row["Flowcell"] = prefixed_id
+                with self.assertRaisesRegex(TrekkerConfigError, "matched 0"):
+                    self.load_library_records(rows, [project])
+
+    def test_libraries_csv_preserves_vh_flowcell_ids_and_absolute_paths(self):
+        project = self.root / "221102_VH00271_218_AAC3K5WM5" / "Unaligned" / "Project"
+        shutil.copytree(self.fastq_root, project)
+        rows = self.library_rows()
+        rows[0]["Flowcell"] = "AAC3K5WM5"
+        rows[1]["Flowcell"] = str(project)
+        record = self.load_library_records(rows, [project])["sample_1"]
+        self.assertEqual(record["cellranger_fastq_dirs"], [str(project / "gex")])
+
+    def test_libraries_csv_uses_vh_run_id_even_when_project_matches_truncated_id(self):
+        for run, flowcell in (
+            ("221102_VH00271_218_AAC3K5WM5", "AAC3K5WM5"),
+            ("20221102_VH00271_219_BAC3K5WM5", "BAC3K5WM5"),
+        ):
+            with self.subTest(run=run):
+                project = self.root / run / "Unaligned" / "Project_AC3K5WM5"
+                shutil.copytree(self.fastq_root, project)
+                rows = self.library_rows()
+                for row in rows:
+                    row["Flowcell"] = flowcell
+                record = self.load_library_records(rows, [project])["sample_1"]
+                self.assertEqual(record["cellranger_fastq_dirs"], [str(project / "gex")])
+
+                rows[0]["Flowcell"] = "AC3K5WM5"
+                with self.assertRaisesRegex(TrekkerConfigError, "matched 0"):
+                    self.load_library_records(rows, [project])
+
+    def test_libraries_csv_only_strips_a_position_from_a_complete_run_name(self):
+        for name in (
+            "Project_AFLOWCELL01",
+            "220824_A01806_0074_CFLOWCELL01",
+            "220824_A01806_0074_AFLOWCELL010",
+            "221102_VH00271_218_AFLOWCELL01",
+        ):
+            with self.subTest(name=name):
+                root = self.root / name
+                root.mkdir()
+                with self.assertRaisesRegex(TrekkerConfigError, "matched 0"):
+                    self.load_library_records(unaligned=[root])
+
+    def test_libraries_csv_rejects_ambiguous_position_and_exact_matches(self):
+        project = self.root / "220824_A01806_0074_AFLOWCELL01" / "Unaligned" / "Project"
+        project.mkdir(parents=True)
+        with self.assertRaisesRegex(TrekkerConfigError, "matched 2"):
+            self.load_library_records(unaligned=[self.fastq_root, project])
 
     def test_libraries_csv_rejects_ambiguous_flowcell_substring(self):
         ambiguous_root = self.root / "FLOWCELL010"

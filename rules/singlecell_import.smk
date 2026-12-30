@@ -101,8 +101,20 @@ if config.pipeline == "curioseeker":
 csas = re.search("CS[0-9]{6}", config.analysis).group(0) if re.search("CS[0-9]{6}", config.analysis) else os.path.basename(config.analysis.strip('/'))
 unaligned = config.unaligned[0]
 
+def is_bcl2fastq_project(path):
+    demux = Path(path).parent.name
+    return demux == "Unaligned" or demux.startswith("Unaligned_")
+
 def infer_run_name_from_unaligned_path(unaligned_path):
-    parts = Path(unaligned_path.rstrip("/")).parts
+    root = Path(unaligned_path)
+    if is_bcl2fastq_project(root):
+        return root.parent.parent.name
+    if root.parent.name == "fastq_path" and root.parent.parent.name == "outs":
+        # The directory containing outs is the mkfastq job, which can have any name.
+        job = root.parent.parent.parent
+        if re.fullmatch(r"(?:\d{6}|\d{8})_[A-Z0-9]+_\d+_[-A-Z0-9]+", job.parent.name):
+            return job.parent.name
+    parts = root.parts
     if "Unaligned" in parts:
         unaligned_index = len(parts) - 1 - parts[::-1].index("Unaligned")
         if unaligned_index > 0:
@@ -492,7 +504,7 @@ def get_flowcell_name_from_reports(path):
 flowcells = {}
 for index, path in enumerate(config.unaligned):
     flowcell_name = get_flowcell_name_from_reports(path)
-    if Path(path).parent.name == "Unaligned" and (
+    if is_bcl2fastq_project(path) and (
         not flowcell_name or not any(flowcell_name in run for run in run_names)
     ):
         # bcl2fastq project directories can have the same name across runs.

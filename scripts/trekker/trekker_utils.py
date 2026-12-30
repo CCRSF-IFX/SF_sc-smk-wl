@@ -44,6 +44,9 @@ SUPPORTED_PLATFORM = "TrekkerU_CX"
 SUPPORTED_PROFILES = {"conda", "singularity", "docker"}
 MATRIX_FILES = ("barcodes.tsv.gz", "features.tsv.gz", "matrix.mtx.gz")
 SAFE_SAMPLE_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+# A/B denotes the position on the instrument. VH flowcell IDs retain their first letter.
+POSITIONED_RUN_RE = re.compile(r"(?:\d{6}|\d{8})_(?!VH)[A-Z0-9]+_\d+_[AB]([A-Z0-9]+)")
+VH_RUN_RE = re.compile(r"(?:\d{6}|\d{8})_VH[A-Z0-9]+_\d+_([A-Z0-9-]+)")
 SUPPORTED_LIBRARY_TYPES = {"Gene Expression", "Trekker"}
 
 
@@ -147,14 +150,32 @@ def _resolve_fastq_root(
             )
         return candidate
 
-    # Match a complete path component or a token in an Illumina-style run name.
-    # Plain substring matching can silently resolve FC1 to an FC10 directory.
     token = re.compile(rf"(?:^|[_-]){re.escape(flowcell)}(?:$|[_-])")
-    matches = [
-        root
-        for root in configured_roots
-        if any(component == flowcell or token.search(component) for component in root.parts)
-    ]
+
+    def run_flowcell(name: str) -> Optional[str]:
+        run = VH_RUN_RE.fullmatch(name) or POSITIONED_RUN_RE.fullmatch(name)
+        return run.group(1) if run else None
+
+    def matches_flowcell(root: Path) -> bool:
+        demux = root.parent
+        if demux.name == "Unaligned" or demux.name.startswith("Unaligned_"):
+            # <run>/Unaligned[_suffix]/<project>. The project can look like a run.
+            run_name = demux.parent.name
+            return (run_flowcell(run_name) or run_name) == flowcell
+
+        if demux.name == "fastq_path" and demux.parent.name == "outs":
+            # <run>/<mkfastq job>/outs/fastq_path/<flowcell>
+            job = demux.parent.parent
+            return (run_flowcell(job.parent.name) or root.name) == flowcell
+
+        # Preserve lookup by run name or bounded token for other layouts.
+        for part in reversed(root.parts):
+            run_id = run_flowcell(part)
+            if run_id:
+                return run_id == flowcell
+        return any(token.search(part) for part in root.parts)
+
+    matches = [root for root in configured_roots if matches_flowcell(root)]
     if len(matches) != 1:
         raise TrekkerConfigError(
             f"Sample '{final_sample}': Flowcell '{flowcell}' must match exactly one "

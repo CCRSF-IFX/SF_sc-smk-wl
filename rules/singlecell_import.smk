@@ -18,7 +18,6 @@ from pathlib import Path
 import pandas as pd
 import xml.etree.ElementTree as ET
 import glob
-import itertools
 import re
 import sys
 from collections import Counter, defaultdict
@@ -79,6 +78,7 @@ sys.path.insert(0, str(Path().absolute()))
 import config
 import reference
 import program
+from workflow.scripts.utils.fastq import discover_fastq_samples, parse_fastq_filename
 
 def get_bool4internal(): 
     program_filep = os.path.join(config.analysis, "program.py")
@@ -164,41 +164,20 @@ if hasattr(config, "projectname"):
 else:
     project_name = os.path.basename(config.analysis.strip('/'))
 
-def sample_name_from_fastq_entry(entry):
-    basename = os.path.basename(entry).split('.')[0]
-    match = re.match(r"(.+)_S\d+(?:_L\d{3})?_[RI]\d?_001$", basename)
-    return match.group(1) if match else basename
-
-def parse_fastq_filename(fastq_file, fallback_sample=None):
-    basename = os.path.basename(fastq_file)
-    match = re.match(r"(.+)_S(\d+)(?:_L(\d{3}))?_([RI]\d?)_001\.fastq\.gz$", basename)
-    if match:
-        sample, sample_number, lane, read = match.groups()
-    else:
-        sample = fallback_sample if fallback_sample else basename.replace(".fastq.gz", "")
-        sample_number = ""
-        lane = ""
-        read = ""
-    if sample.startswith("Sample_"):
-        sample = sample.replace("Sample_", "", 1)
-    return {
-        "sample": sample,
-        "sample_number": sample_number or "",
-        "lane": lane or "",
-        "read": read or "",
-    }
-
 def detect_sample_folder(fq_path, sample):
     for sample_folder in [f"Sample_{sample}", sample]:
-        if os.path.exists(os.path.join(fq_path, sample_folder)):
+        if os.path.isdir(os.path.join(fq_path, sample_folder)):
             return sample_folder
     return None
 
 def direct_fastq_files_for_sample(fq_path, sample):
-    fastq_files = set()
-    for sample_prefix in [sample, f"Sample_{sample}"]:
-        fastq_files.update(glob.glob(os.path.join(fq_path, f"{sample_prefix}_S[0-9]*_L[0-9][0-9][0-9]_*fastq.gz")))
-        fastq_files.update(glob.glob(os.path.join(fq_path, f"{sample_prefix}_S[0-9]*_*fastq.gz")))
+    fastq_files = []
+    for prefix in (sample, f"Sample_{sample}"):
+        pattern = f"{glob.escape(prefix)}_S[0-9]*_*.fastq.gz"
+        for path in glob.glob(os.path.join(fq_path, pattern)):
+            parsed = parse_fastq_filename(path)
+            if parsed["sample"] == sample:
+                fastq_files.append(path)
     return sorted(fastq_files)
 
 def explicit_fastq_files_for_sample(fq_path, sample):
@@ -246,7 +225,9 @@ def run_label_for_fastq_path(index, fq_path):
     run_name = run_name_for_fastq_path(index, fq_path)
     return run_name or f"fastq_root_{index + 1}"
 
-def manifest_fastq_sources(manifest_samples):
+def manifest_fastq_sources():
+    # Analysis names may replace physical library names after FASTQ discovery.
+    manifest_samples = record_fastqpath.keys() if config.pipeline in ("fb", "multiome") else globals().get("fastq_samples", samples)
     for sample in manifest_samples:
         for index, root in enumerate(fastqpath):
             folder = detect_sample_folder(root, sample)
@@ -305,16 +286,7 @@ def write_fastq_manifest(manifest_path, sources, staged=True):
 if hasattr(config, "samples"):
     samples = config.samples
 else:
-    sample = list(set([os.path.basename(file).split('.')[0] for file in list(itertools.chain.from_iterable([glob.glob(i + '/*') for i in fastqpath]))]))
-    samps = []
-    for item in sample:
-        samps.append(sample_name_from_fastq_entry(item))
-    ## Add if else in the list comprehension for the sample name with 'Sample_' in the middle.
-    ## For example, Tube_1___Sample_3__GEX_library in CS033737 
-    samples = list(set(s.replace('Sample_', '') if s.startswith('Sample_') else s for s in set(samps)))
-    samples = sorted(samples)
-
-from subprocess import Popen, PIPE
+    samples = discover_fastq_samples(fastqpath)
 
 #For deliverFastq
 def flowcellPath(wildcards):
@@ -322,9 +294,14 @@ def flowcellPath(wildcards):
 
 #Function used to get the fastq paths for each sample
 def filterFastq(wildcards):
-    paths = [i + "/%s" % wildcards.sample for i in fastqpath]
-    paths += [i + "/Sample_%s" % wildcards.sample for i in fastqpath]
-    return(','.join([j for j in paths if os.path.exists(j)] + [os.path.dirname(j) for j in paths if not os.path.exists(j) if len(glob.glob(j + "*")) > 0]))
+    paths = []
+    for root in fastqpath:
+        folder = detect_sample_folder(root, wildcards.sample)
+        if folder:
+            paths.append(os.path.join(root, folder))
+        elif direct_fastq_files_for_sample(root, wildcards.sample):
+            paths.append(root)
+    return ",".join(paths)
 
 def getFirstFastqFile(wildcards):
     suffix = '_001.fastq.gz'
@@ -339,35 +316,9 @@ def getFirstFastqFile(wildcards):
             first_fastq_files[read] = read_fastq_files[0]
     return first_fastq_files
 
-def filterFastq4pipseeker(wildcards):
-    """
-    Prepare the folders for pipseeker 
-    """
-    path_fq_new = "fastq/Sample_%s/" % wildcards.sample
-    process = Popen("mkdir -p %s" % (path_fq_new), shell=True, stdout=PIPE, stderr=PIPE)
-    process.wait()
-    cnt_fq_file = 0
-    for index, fq_path in enumerate(fastqpath):
-        path_sample = os.path.join(fq_path, "Sample_%s" % wildcards.sample) 
-        run_label = run_label_for_fastq_path(index, fq_path)
-        for fastq_file in glob.glob(os.path.join(path_sample,  "*fastq.gz")):
-            cnt_fq_file = cnt_fq_file + 1 
-            basename_fastq = os.path.basename(fastq_file)
-            basename_fastq_new = "%s_%s" % (run_label, basename_fastq) 
-            symlink_path = os.path.join(path_fq_new, basename_fastq_new)
-            if os.path.islink(symlink_path):
-                os.unlink(symlink_path)  # Unlink the existing symbolic link
-            cmd = "ln -s %s %s" % (fastq_file, symlink_path) 
-            process = Popen(cmd, shell=True, stdout=PIPE, stderr=PIPE)
-            process.wait()
-    if cnt_fq_file == 0: 
-        sys.stderr.write("\nNo fastq detected. Please check it out! \n\n")
-        sys.exit()
-    return(path_fq_new)
-
 def filterFastq4nopipe(wildcards):
     """
-    Prepare the folders for pipseeker or nopipe.
+    Prepare the folders for CurioSeeker or nopipe.
     Automatically detects whether "Sample_" prefix is used in folder structure.
     """
     has_fastqs = sample_has_fastqs(wildcards.sample)
@@ -463,15 +414,14 @@ if not pooled_pixelator:
         prep_fastq_folder_ln(sample, get_dict_only=True)
 
     rule fastq_manifest:
+        input:
+            lambda wildcards: [path for _, _, _, path, _ in manifest_fastq_sources()]
+        params:
+            runs=run_names_orig
         output:
             FASTQ_MANIFEST_PATH
         run:
-            if config.pipeline in ("fb", "multiome"):
-                # These workflows replace samples with analysis names after FASTQ discovery.
-                manifest_samples = record_fastqpath.keys()
-            else:
-                manifest_samples = globals().get("fastq_samples", samples)
-            write_fastq_manifest(output[0], manifest_fastq_sources(manifest_samples))
+            write_fastq_manifest(output[0], manifest_fastq_sources())
 
 #Setting aggregate flag, this gets turned off for certain pipelines
 aggregate = True
@@ -540,16 +490,15 @@ def get_flowcell_name_from_reports(path):
 
 # Combine with your existing logic for `config.unaligned`
 flowcells = {}
-for path in config.unaligned:
-    base_name = os.path.basename(path)
-    flowcell_name = base_name  # Default to the base name
-
-    # Check if the flowcell name needs to be extracted from Reports/html
-    alternative_name = get_flowcell_name_from_reports(path)
-    if alternative_name:
-        flowcell_name = alternative_name
-    
-    flowcells[flowcell_name] = path
+for index, path in enumerate(config.unaligned):
+    flowcell_name = get_flowcell_name_from_reports(path)
+    if Path(path).parent.name == "Unaligned" and (
+        not flowcell_name or not any(flowcell_name in run for run in run_names)
+    ):
+        # bcl2fastq project directories can have the same name across runs.
+        run = infer_run_name_from_unaligned_path(path)
+        flowcell_name = run if run in run_names else run_names_orig[index]
+    flowcells[flowcell_name or Path(path).name] = path
 
 #cfile = one_up + "/" + project_name+"_"+'_'.join(flowcells)+".count.tar"
 report_result = one_up + "/" + project_name + "_" + flowcell + "_Metadata.txt"

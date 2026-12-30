@@ -76,7 +76,10 @@ if external == False:
             shell: "cd {one_up}; python {meta2json_script_path} --pipeline {config.pipeline} -m {input.metadata} -r {params.runs} -f {params.fastqs} --fastq-manifest {config.analysis}/{input.fastq_manifest} -c {config.analysis} -a {config.analysis}/AggregatedDatasets > {log}"
     else:   ## aggregate is false
         rule archive:
-            input:  metadata = report_result, summaryFiles = "finalreport/metric_summary.xlsx", fastq_manifest = FASTQ_MANIFEST_PATH
+            input:
+                metadata = report_result,
+                summaryFiles = [] if pipeline_name == "nopipe" else "finalreport/metric_summary.xlsx",
+                fastq_manifest = FASTQ_MANIFEST_PATH
             output: touch('archive_setup.complete')
             params: fastqs = ",".join([os.path.dirname(name.rstrip('/')) for name in flowcells.values()]), runs = ','.join([j for i in flowcells for j in run_names if i in j])
             log: "archive.log"
